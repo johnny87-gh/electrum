@@ -27,6 +27,8 @@
 #   - Multisig_Wallet: several HD keystores, M-of-N OP_CHECKMULTISIG scripts
 
 import os
+import sys
+import io
 import random
 import time
 import copy
@@ -48,20 +50,30 @@ from aiorpcx import ignore_after, run_in_thread
 from . import util, keystore, transaction, bitcoin, coinchooser, bip32, descriptor
 from .i18n import _
 from .bip32 import BIP32Node, convert_bip32_intpath_to_strpath, convert_bip32_strpath_to_intpath
+from .bip329 import export_bip329_labels, import_bip329_labels, is_json_file
 from .logging import get_logger, Logger
+from .crypto import sha256, sha256d
+from . import util, keystore
 from .util import (
-    NotEnoughFunds, UserCancelled, profiler, OldTaskGroup, format_fee_satoshis,
-    WalletFileException, BitcoinException, InvalidPassword, format_time, timestamp_to_datetime,
-    Satoshis, Fiat, TxMinedInfo, quantize_feerate, OrderedDictWithIndex, multisig_type, parse_max_spend,
-    OnchainHistoryItem, read_json_file, write_json_file, UserFacingException, FileImportFailed, EventListener,
-    event_listener
-)
-from .bitcoin import COIN, is_address, is_minikey, relayfee, dust_threshold, DummyAddress, DummyAddressUsedInTxException
-from .keystore import (
-    load_keystore, Hardware_KeyStore, KeyStore, KeyStoreWithMPK, AddressIndexGeneric, CannotDerivePubkey
+    NotEnoughFunds, UserCancelled, profiler, OldTaskGroup, ignore_exceptions,
+    format_satoshis, format_fee_satoshis, NoDynamicFeeEstimates,
+    WalletFileException, BitcoinException, InvalidPassword, format_time,
+    timestamp_to_datetime, Satoshis, Fiat, bfh, TxMinedInfo, quantize_feerate,
+    OrderedDictWithIndex, multisig_type, parse_max_spend,
+    OnchainHistoryItem, read_json_file, write_json_file, UserFacingException,
+    FileImportFailed, EventListener, event_listener
 )
 from .simple_config import SimpleConfig
 from .fee_policy import FeePolicy, FixedFeePolicy, FEE_RATIO_HIGH_WARNING, FEERATE_WARNING_HIGH_FEE
+from .bitcoin import (
+    COIN, TYPE_ADDRESS, is_address, address_to_script, is_minikey,
+    relayfee, dust_threshold, DummyAddress, DummyAddressUsedInTxException
+)
+from .keystore import (
+    load_keystore, Hardware_KeyStore, KeyStore, KeyStoreWithMPK,
+    AddressIndexGeneric, CannotDerivePubkey
+)
+
 from .storage import StorageEncryptionVersion, WalletStorage
 from .wallet_db import WalletDB
 from .transaction import (
@@ -754,12 +766,24 @@ class Abstract_Wallet(ABC, Logger, EventListener):
         return changed
 
     def import_labels(self, path):
-        data = read_json_file(path)
-        for key, value in data.items():
-            self.set_label(key, value)
+        if is_json_file(path):
+            data = read_json_file(path) # Process as `legacy format`
+            for key, value in data.items():
+                self.set_label(key, value)
+        else:
+            with open(path, 'r', encoding='utf-8') as file:
+                data = file.read()
+            import_bip329_labels(stream=data, wallet=self)
 
     def export_labels(self, path):
-        write_json_file(path, self.get_all_labels())
+        if isinstance(path, str):
+            output_stream = io.StringIO()
+        else:
+            output_stream = path
+        export_bip329_labels(stream=output_stream, wallet=self)
+        if isinstance(path, str):
+            with open(path, 'w', encoding='utf-8') as file:
+                file.write(output_stream.getvalue())
 
     def set_fiat_value(self, txid, ccy, text, fx, value_sat):
         if not self.db.get_transaction(txid):
